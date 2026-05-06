@@ -1,0 +1,104 @@
+name: CI and Release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    name: Compile and test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust artifacts
+        uses: swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Test
+        run: cargo test
+
+  build-release-assets:
+    name: Build release assets (${{ matrix.os }})
+    needs: compile
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact_name: inpost-points-cli-linux-x86_64
+            binary_name: inpost-points-cli
+            archive_ext: tar.gz
+          - os: macos-latest
+            artifact_name: inpost-points-cli-macos
+            binary_name: inpost-points-cli
+            archive_ext: tar.gz
+          - os: windows-latest
+            artifact_name: inpost-points-cli-windows-x86_64
+            binary_name: inpost-points-cli.exe
+            archive_ext: zip
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust artifacts
+        uses: swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package asset (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          tar -czf "${{ matrix.artifact_name }}.${{ matrix.archive_ext }}" -C target/release "${{ matrix.binary_name }}"
+
+      - name: Package asset (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "target/release/${{ matrix.binary_name }}" -DestinationPath "${{ matrix.artifact_name }}.${{ matrix.archive_ext }}"
+
+      - name: Upload asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_name }}.${{ matrix.archive_ext }}
+
+  release:
+    name: Create GitHub release
+    needs: build-release-assets
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: inpost-points-cli-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: master-${{ github.sha }}
+          name: master-${{ github.sha }}
+          target_commitish: master
+          generate_release_notes: true
+          overwrite_files: true
+          files: |
+            release-assets/*
